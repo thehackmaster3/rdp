@@ -332,7 +332,11 @@ jobs:
             throw 'Session duration must be an integer from 15 to 300.'
           }
           if ([string]::IsNullOrWhiteSpace($env:TS_KEY)) { throw 'Add TAILSCALE_AUTH_KEY to repository secrets.' }
-          if ($env:RD_PASSWORD.Length -lt 12 -or $env:RD_PASSWORD -match '[\r\n]') { throw 'Add RUSTDESK_PASSWORD: at least 12 characters, no line breaks.' }
+          $rdLen = if ($null -eq $env:RD_PASSWORD) { 0 } else { $env:RD_PASSWORD.Length }
+          Write-Host "Diagnostic: RD_PASSWORD length is $rdLen."
+          if ($rdLen -lt 12 -or $env:RD_PASSWORD -match '[\r\n]') {
+            throw 'Add RUSTDESK_PASSWORD: at least 12 characters, no line breaks.'
+          }
           Get-ChildItem scripts,desktop -Filter *.ps1 -Recurse | ForEach-Object {
             $tokens = $null; $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors) | Out-Null

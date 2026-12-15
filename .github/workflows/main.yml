@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   desktop:
-    runs-on: windows-2022
+    runs-on: [self-hosted, Windows, X64, GPU]
     timeout-minutes: 360
     defaults:
       run:
@@ -339,6 +339,33 @@ jobs:
             $tokens = $null; $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors) | Out-Null
             if ($errors.Count) { throw ($errors | Out-String) }
+          }
+      - name: Detect and verify Intel GPU
+        timeout-minutes: 3
+        run: |
+          Write-Host "=== GPU INFORMATION ==="
+
+          Get-CimInstance Win32_VideoController |
+            Select-Object Name, DriverVersion, VideoProcessor,
+              AdapterRAM, Status |
+            Format-List
+
+          Write-Host "=== DIRECTX INFORMATION ==="
+
+          $dxPath = Join-Path $env:RUNNER_TEMP "dxdiag.txt"
+          if (Test-Path $dxPath) { Remove-Item $dxPath -Force }
+          dxdiag /whql:off /t $dxPath
+
+          $deadline = (Get-Date).AddSeconds(30)
+          while (-not (Test-Path $dxPath) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 2
+          }
+          Start-Sleep -Seconds 3
+
+          if (Test-Path $dxPath) {
+            Select-String -Path $dxPath `
+              -Pattern "Card name", "Driver Model", "Feature Levels",
+              "Direct3D DDI", "Current Mode"
           }
       - name: Install desktop experience
         timeout-minutes: 8

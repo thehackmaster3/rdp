@@ -349,12 +349,27 @@ jobs:
           TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
           RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
           GH_TOKEN: ${{ github.token }}
-        run: .\scripts\Setup-Remote.ps1
+        run: |
+          $env:RD_PASSWORD = if ($null -eq $env:RD_PASSWORD) { '' } else { $env:RD_PASSWORD -replace '[\r\n]', '' }
+          .\scripts\Setup-Remote.ps1
+      - name: Enable Windows RDP over Tailscale
+        env:
+          RD_PASSWORD: ${{ secrets.RUSTDESK_PASSWORD }}
+        run: |
+          $cleanPass = if ($null -eq $env:RD_PASSWORD) { '' } else { $env:RD_PASSWORD -replace '[\r\n]', '' }
+          if ($cleanPass.Length -ge 12) {
+            Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0
+            Enable-NetFirewallRule -DisplayGroup 'Remote Desktop' -ErrorAction SilentlyContinue
+            $user = $env:USERNAME
+            net user $user $cleanPass | Out-Null
+            Write-Host "RDP ready -> Host: $env:TAILSCALE_IP | Username: $user"
+          }
       - name: Session - connect now
         env:
           MINUTES: ${{ inputs.session_minutes }}
         run: |
           Write-Host 'TECH Decode Cloud PC'
+          Write-Host "RDP address: $env:TAILSCALE_IP (Username: $env:USERNAME)"
           Write-Host "RustDesk direct address: $env:TAILSCALE_IP`:21118"
           Write-Host 'Use the password stored in RUSTDESK_PASSWORD.'
           Write-Host 'Open TECH Decode Launcher on the remote desktop.'

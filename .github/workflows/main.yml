@@ -1,11 +1,11 @@
-name: SSH over Tailscale - Windows
+name: SSH over Tailscale - GitHub Hosted
 on:
   workflow_dispatch:
     inputs:
       session_minutes:
         description: 'Session duration after setup (15-300 minutes)'
         required: true
-        default: '120'
+        default: '60'
         type: string
 permissions:
   contents: read
@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ssh-session:
-    runs-on: [self-hosted, Windows, X64]
+    runs-on: windows-latest
     timeout-minutes: 360
     defaults:
       run:
@@ -40,7 +40,7 @@ jobs:
             throw 'Add SSH_PASSWORD (or RUSTDESK_PASSWORD) to repository secrets: at least 12 characters, no line breaks.'
           }
 
-      - name: Install and start OpenSSH Server
+      - name: Start OpenSSH Server
         run: |
           $cap = Get-WindowsCapability -Online | Where-Object Name -like 'OpenSSH.Server*'
           if ($cap.State -ne 'Installed') {

@@ -37,19 +37,23 @@ jobs:
           set -e
           export DEBIAN_FRONTEND=noninteractive
           KALI_USER="kali"
-          KALI_PASS=$(tr -dc 'A-Za-z0-9@#%!' </dev/urandom | head -c 16)
+          KALI_PASS=$(LC_ALL=C tr -dc 'A-Za-z0-9@#%!' </dev/urandom | fold -w 16 | head -n 1)
+
+          sudo rm -f /etc/passwd.lock /etc/group.lock /etc/shadow.lock /etc/gshadow.lock 2>/dev/null || true
+
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends openssh-server zsh ca-certificates curl
 
           if ! id "$KALI_USER" >/dev/null 2>&1; then
-            useradd -m -s /bin/zsh -G sudo "$KALI_USER"
+            sudo useradd -m -s /bin/zsh -G sudo "$KALI_USER"
+          else
+            sudo usermod -s /bin/zsh -aG sudo "$KALI_USER"
           fi
-          echo "${KALI_USER}:${KALI_PASS}" | chpasswd
-          echo "$KALI_USER ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-kali-ssh
-          chmod 0440 /etc/sudoers.d/90-kali-ssh
+          echo "${KALI_USER}:${KALI_PASS}" | sudo chpasswd
+          echo "$KALI_USER ALL=(ALL) NOPASSWD:ALL" | sudo tee /etc/sudoers.d/90-kali-ssh >/dev/null
+          sudo chmod 0440 /etc/sudoers.d/90-kali-ssh
 
-          apt-get update -y
-          apt-get install -y --no-install-recommends openssh-server zsh ca-certificates curl
-
-          cat <<'EOF' > "/home/${KALI_USER}/.zshrc"
+          sudo -u "$KALI_USER" tee "/home/${KALI_USER}/.zshrc" >/dev/null <<'EOF'
           export TERM=xterm-256color
           autoload -Uz colors && colors
           setopt prompt_subst
@@ -58,12 +62,11 @@ jobs:
           alias ll='ls -la --color=auto'
           alias grep='grep --color=auto'
           EOF
-          chown "${KALI_USER}:${KALI_USER}" "/home/${KALI_USER}/.zshrc"
 
-          sed -i 's/^#\?PasswordAuthentication .*/PasswordAuthentication yes/' /etc/ssh/sshd_config
-          sed -i 's/^#\?PermitRootLogin .*/PermitRootLogin no/' /etc/ssh/sshd_config
-          mkdir -p /run/sshd
-          service ssh start
+          sudo sed -i 's/^#\?PasswordAuthentication .*/PasswordAuthentication yes/' /etc/ssh/sshd_config
+          sudo sed -i 's/^#\?PermitRootLogin .*/PermitRootLogin no/' /etc/ssh/sshd_config
+          sudo mkdir -p /run/sshd
+          sudo service ssh start
 
           echo "KALI_USER=$KALI_USER" >> "$GITHUB_ENV"
           echo "KALI_PASS=$KALI_PASS" >> "$GITHUB_ENV"
@@ -75,8 +78,8 @@ jobs:
         run: |
           set -e
           curl -fsSL https://tailscale.com/install.sh | sh
-          systemctl start tailscaled || service tailscaled start || true
-          tailscale up --authkey="$TS_KEY" --reset
+          sudo systemctl start tailscaled || sudo service tailscaled start || true
+          sudo tailscale up --authkey="$TS_KEY" --reset
           TS_IP=$(tailscale ip -4 | head -n 1 | tr -d '[:space:]')
           if [ -z "$TS_IP" ]; then
             echo "Failed to obtain Tailscale IPv4 address." >&2
@@ -94,7 +97,7 @@ jobs:
           echo "=================================================="
           END_TIME=$(( $(date +%s) + MINUTES * 60 ))
           while [ "$(date +%s)" -lt "$END_TIME" ]; do
-            service ssh status >/dev/null 2>&1 || service ssh start >/dev/null 2>&1
+            sudo service ssh status >/dev/null 2>&1 || sudo service ssh start >/dev/null 2>&1
             REM=$(( (END_TIME - $(date +%s) + 59) / 60 ))
             echo "Session remaining: ${REM} minutes."
             sleep 60
@@ -103,5 +106,5 @@ jobs:
       - name: Disconnect and clean up
         if: always()
         run: |
-          command -v tailscale >/dev/null 2>&1 && tailscale logout || true
+          command -v tailscale >/dev/null 2>&1 && sudo tailscale logout || true
           echo "Session ended and Tailscale logged out."

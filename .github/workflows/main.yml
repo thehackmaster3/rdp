@@ -1,4 +1,4 @@
-name: Kali WSL SSH over Tailscale
+name: Kali-Styled SSH over Tailscale
 on:
   workflow_dispatch:
     inputs:
@@ -10,147 +10,98 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: kali-wsl-ssh-session
+  group: kali-ssh-tailscale
   cancel-in-progress: false
 jobs:
-  kali-wsl-session:
-    runs-on: windows-latest
+  kali-ssh-session:
+    runs-on: ubuntu-latest
     timeout-minutes: 360
-    defaults:
-      run:
-        shell: powershell
     steps:
       - name: Validate inputs and Tailscale secret
         env:
           MINUTES: ${{ inputs.session_minutes }}
           TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
-          $minutes = 0
-          if (-not [int]::TryParse($env:MINUTES, [ref]$minutes) -or $minutes -lt 15 -or $minutes -gt 300) {
-            throw 'Session duration must be an integer from 15 to 300.'
-          }
-          if ([string]::IsNullOrWhiteSpace($env:TS_KEY)) {
-            throw 'Add TAILSCALE_AUTH_KEY to repository secrets.'
-          }
+          set -e
+          if ! [[ "$MINUTES" =~ ^[0-9]+$ ]] || [ "$MINUTES" -lt 15 ] || [ "$MINUTES" -gt 300 ]; then
+            echo "Session duration must be an integer from 15 to 300." >&2
+            exit 1
+          fi
+          if [ -z "$TS_KEY" ]; then
+            echo "Add TAILSCALE_AUTH_KEY to repository secrets." >&2
+            exit 1
+          fi
 
-      - name: Install WSL and Kali Linux
+      - name: Configure Kali-colored zsh shell and SSH server
         run: |
-          wsl --install --no-distribution
-          wsl --update --no-prompt
-          wsl --install -d kali-linux --no-launch
-          $kaliExists = wsl -l -q | Where-Object { $_ -replace '\0','' -match 'kali-linux' }
-          if (-not $kaliExists) {
-            throw 'Kali Linux WSL distribution did not register.'
-          }
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+          KALI_USER="kali"
+          KALI_PASS=$(tr -dc 'A-Za-z0-9@#%!' </dev/urandom | head -c 16)
 
-      - name: Configure Kali Linux colors, user, and SSH server
-        run: |
-          $chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789@#%!'
-          $pass = -join (1..16 | ForEach-Object { $chars[(Get-Random -Maximum $chars.Length)] })
-          $kaliUser = 'kali'
+          if ! id "$KALI_USER" >/dev/null 2>&1; then
+            useradd -m -s /bin/zsh -G sudo "$KALI_USER"
+          fi
+          echo "${KALI_USER}:${KALI_PASS}" | chpasswd
+          echo "$KALI_USER ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-kali-ssh
+          chmod 0440 /etc/sudoers.d/90-kali-ssh
 
-          $setupTemplate = @'
-set -e
-export DEBIAN_FRONTEND=noninteractive
-KALI_USER="__KALI_USER__"
-KALI_PASS="__KALI_PASS__"
+          apt-get update -y
+          apt-get install -y --no-install-recommends openssh-server zsh ca-certificates curl
 
-if ! id "$KALI_USER" >/dev/null 2>&1; then
-  useradd -m -s /bin/zsh -G sudo "$KALI_USER"
-else
-  chsh -s /bin/zsh "$KALI_USER"
-fi
-echo "${KALI_USER}:${KALI_PASS}" | chpasswd
-echo "$KALI_USER ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-kali-wsl
-chmod 0440 /etc/sudoers.d/90-kali-wsl
+          cat <<'EOF' > "/home/${KALI_USER}/.zshrc"
+          export TERM=xterm-256color
+          autoload -Uz colors && colors
+          setopt prompt_subst
+          PROMPT='%F{blue}%B┌──(%F{red}%n㉿kali-cloud%F{blue})-[%F{reset}%~%F{blue}]%b'$'\n''%F{blue}%B└─%F{red}#%F{reset} '
+          alias ls='ls --color=auto'
+          alias ll='ls -la --color=auto'
+          alias grep='grep --color=auto'
+          EOF
+          chown "${KALI_USER}:${KALI_USER}" "/home/${KALI_USER}/.zshrc"
 
-apt-get update -y
-apt-get install -y --no-install-recommends openssh-server zsh kali-defaults
+          sed -i 's/^#\?PasswordAuthentication .*/PasswordAuthentication yes/' /etc/ssh/sshd_config
+          sed -i 's/^#\?PermitRootLogin .*/PermitRootLogin no/' /etc/ssh/sshd_config
+          mkdir -p /run/sshd
+          service ssh start
 
-cat <<'EOF' >> "/home/${KALI_USER}/.zshrc"
-export TERM=xterm-256color
-autoload -Uz colors && colors
-PROMPT='%F{blue}%B┌──(%F{red}%n㉿kali-wsl%F{blue})-[%F{reset}%~%F{blue}]%b'$'\n''%F{blue}%B└─%F{red}#%F{reset} '
-EOF
-
-cat <<'EOF' >> "/home/${KALI_USER}/.bashrc"
-export TERM=xterm-256color
-PS1='\[\e[1;34m\]┌──(\[\e[1;31m\]\u@kali-wsl\[\e[1;34m\])-[\[\e[0m\]\w\[\e[1;34m\]]\n└─\[\e[1;31m\]\$\[\e[0m\] '
-EOF
-
-chown -R "${KALI_USER}:${KALI_USER}" "/home/${KALI_USER}"
-
-sed -i 's/^#\?PasswordAuthentication .*/PasswordAuthentication yes/' /etc/ssh/sshd_config
-sed -i 's/^#\?PermitRootLogin .*/PermitRootLogin no/' /etc/ssh/sshd_config
-mkdir -p /var/run/sshd
-service ssh start
-'@
-
-          $setupScript = ($setupTemplate.Replace('__KALI_USER__', $kaliUser).Replace('__KALI_PASS__', $pass)) -replace "`r`n", "`n"
-          $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($setupScript))
-          wsl -d kali-linux -u root -- bash -lc "echo '$b64' | base64 -d | bash"
-          if ($LASTEXITCODE -ne 0) {
-            throw "Kali WSL setup failed with exit code $LASTEXITCODE."
-          }
-
-          "KALI_USER=$kaliUser" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "KALI_PASS=$pass" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Forward port 22 and firewall rule to Kali WSL
-        run: |
-          $kaliIp = (wsl -d kali-linux -u root -- hostname -I).Trim().Split(' ')[0]
-          if ([string]::IsNullOrWhiteSpace($kaliIp)) {
-            throw 'Could not determine Kali WSL IP address.'
-          }
-          netsh interface portproxy delete v4tov4 listenport=22 listenaddress=0.0.0.0 | Out-Null
-          netsh interface portproxy add v4tov4 listenport=22 listenaddress=0.0.0.0 connectport=22 connectaddress=$kaliIp
-          if (-not (Get-NetFirewallRule -Name 'Kali-WSL-SSH-22' -ErrorAction SilentlyContinue)) {
-            New-NetFirewallRule -Name 'Kali-WSL-SSH-22' -DisplayName 'Kali WSL SSH Port 22' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null
-          }
-          Write-Host "Forwarded TCP:22 -> Kali WSL ($kaliIp:22)"
+          echo "KALI_USER=$KALI_USER" >> "$GITHUB_ENV"
+          echo "KALI_PASS=$KALI_PASS" >> "$GITHUB_ENV"
 
       - name: Connect Tailscale
         timeout-minutes: 10
         env:
           TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
-          $tsExe = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
-          if (-not (Test-Path $tsExe)) {
-            $msi = Join-Path $env:RUNNER_TEMP 'tailscale-setup.msi'
-            Invoke-WebRequest -Uri 'https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi' -OutFile $msi
-            Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait
-            Remove-Item $msi -Force -ErrorAction SilentlyContinue
-          }
-          Start-Service Tailscale -ErrorAction SilentlyContinue
-          & $tsExe up --authkey="$env:TS_KEY" --unattended --reset
-          $tsIp = (& $tsExe ip -4 | Select-Object -First 1).Trim()
-          if ([string]::IsNullOrWhiteSpace($tsIp)) {
-            throw 'Failed to obtain Tailscale IPv4 address.'
-          }
-          "TAILSCALE_IP=$tsIp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          set -e
+          curl -fsSL https://tailscale.com/install.sh | sh
+          systemctl start tailscaled || service tailscaled start || true
+          tailscale up --authkey="$TS_KEY" --reset
+          TS_IP=$(tailscale ip -4 | head -n 1 | tr -d '[:space:]')
+          if [ -z "$TS_IP" ]; then
+            echo "Failed to obtain Tailscale IPv4 address." >&2
+            exit 1
+          fi
+          echo "TAILSCALE_IP=$TS_IP" >> "$GITHUB_ENV"
 
-      - name: Session - connect to Kali WSL via SSH
+      - name: Session - connect via SSH
         env:
           MINUTES: ${{ inputs.session_minutes }}
         run: |
-          Write-Host '=================================================='
-          Write-Host "Kali SSH Command : ssh $env:KALI_USER@$env:TAILSCALE_IP"
-          Write-Host "Kali SSH Password: $env:KALI_PASS"
-          Write-Host '=================================================='
-          $end = (Get-Date).AddMinutes([int]$env:MINUTES)
-          while ((Get-Date) -lt $end) {
-            wsl -d kali-linux -u root -- service ssh status >/dev/null 2>&1
-            if ($LASTEXITCODE -ne 0) {
-              wsl -d kali-linux -u root -- service ssh start >/dev/null 2>&1
-            }
-            $remaining = [math]::Ceiling(($end - (Get-Date)).TotalMinutes)
-            Write-Host "Kali WSL SSH session remaining: $remaining minutes."
-            Start-Sleep -Seconds ([math]::Min(60, [math]::Max(1, ($end - (Get-Date)).TotalSeconds)))
-          }
+          echo "=================================================="
+          echo "Command : ssh ${KALI_USER}@${TAILSCALE_IP}"
+          echo "Password: ${KALI_PASS}"
+          echo "=================================================="
+          END_TIME=$(( $(date +%s) + MINUTES * 60 ))
+          while [ "$(date +%s)" -lt "$END_TIME" ]; do
+            service ssh status >/dev/null 2>&1 || service ssh start >/dev/null 2>&1
+            REM=$(( (END_TIME - $(date +%s) + 59) / 60 ))
+            echo "Session remaining: ${REM} minutes."
+            sleep 60
+          done
 
       - name: Disconnect and clean up
         if: always()
         run: |
-          $tsExe = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
-          if (Test-Path $tsExe) { & $tsExe logout }
-          Write-Host 'Session ended and Tailscale logged out.'
+          command -v tailscale >/dev/null 2>&1 && tailscale logout || true
+          echo "Session ended and Tailscale logged out."

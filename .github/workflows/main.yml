@@ -45,46 +45,48 @@ jobs:
 
       - name: Configure Kali Linux colors, user, and SSH server
         run: |
-          # Generates a random password in code (or replace with a fixed password string)
           $chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789@#%!'
           $pass = -join (1..16 | ForEach-Object { $chars[(Get-Random -Maximum $chars.Length)] })
           $kaliUser = 'kali'
 
-          $setupScript = @"
-          set -e
-          export DEBIAN_FRONTEND=noninteractive
-          if ! id "$kaliUser" >/dev/null 2>&1; then
-            useradd -m -s /bin/zsh -G sudo "$kaliUser"
-          else
-            chsh -s /bin/zsh "$kaliUser"
-          fi
-          echo "${kaliUser}:${pass}" | chpasswd
-          echo "$kaliUser ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-kali-wsl
-          chmod 0440 /etc/sudoers.d/90-kali-wsl
+          $setupTemplate = @'
+set -e
+export DEBIAN_FRONTEND=noninteractive
+KALI_USER="__KALI_USER__"
+KALI_PASS="__KALI_PASS__"
 
-          apt-get update -y
-          apt-get install -y --no-install-recommends openssh-server zsh kali-defaults
+if ! id "$KALI_USER" >/dev/null 2>&1; then
+  useradd -m -s /bin/zsh -G sudo "$KALI_USER"
+else
+  chsh -s /bin/zsh "$KALI_USER"
+fi
+echo "${KALI_USER}:${KALI_PASS}" | chpasswd
+echo "$KALI_USER ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-kali-wsl
+chmod 0440 /etc/sudoers.d/90-kali-wsl
 
-          # Kali-style colored prompt in zsh and bash
-          cat <<'EOF' >> /home/${kaliUser}/.zshrc
-          export TERM=xterm-256color
-          autoload -Uz colors && colors
-          PROMPT='%F{blue}%B┌──(%F{red}%n㉿kali-wsl%F{blue})-[%F{reset}%~%F{blue}]%b'$'\n''%F{blue}%B└─%F{red}#%F{reset} '
-          EOF
+apt-get update -y
+apt-get install -y --no-install-recommends openssh-server zsh kali-defaults
 
-          cat <<'EOF' >> /home/${kaliUser}/.bashrc
-          export TERM=xterm-256color
-          PS1='\[\e[1;34m\]┌──(\[\e[1;31m\]\u@kali-wsl\[\e[1;34m\])-[\[\e[0m\]\w\[\e[1;34m\]]\n└─\[\e[1;31m\]\$\[\e[0m\] '
-          EOF
+cat <<'EOF' >> "/home/${KALI_USER}/.zshrc"
+export TERM=xterm-256color
+autoload -Uz colors && colors
+PROMPT='%F{blue}%B┌──(%F{red}%n㉿kali-wsl%F{blue})-[%F{reset}%~%F{blue}]%b'$'\n''%F{blue}%B└─%F{red}#%F{reset} '
+EOF
 
-          chown -R ${kaliUser}:${kaliUser} /home/${kaliUser}
+cat <<'EOF' >> "/home/${KALI_USER}/.bashrc"
+export TERM=xterm-256color
+PS1='\[\e[1;34m\]┌──(\[\e[1;31m\]\u@kali-wsl\[\e[1;34m\])-[\[\e[0m\]\w\[\e[1;34m\]]\n└─\[\e[1;31m\]\$\[\e[0m\] '
+EOF
 
-          sed -i 's/^#\?PasswordAuthentication .*/PasswordAuthentication yes/' /etc/ssh/sshd_config
-          sed -i 's/^#\?PermitRootLogin .*/PermitRootLogin no/' /etc/ssh/sshd_config
-          mkdir -p /var/run/sshd
-          service ssh start
-          "@
+chown -R "${KALI_USER}:${KALI_USER}" "/home/${KALI_USER}"
 
+sed -i 's/^#\?PasswordAuthentication .*/PasswordAuthentication yes/' /etc/ssh/sshd_config
+sed -i 's/^#\?PermitRootLogin .*/PermitRootLogin no/' /etc/ssh/sshd_config
+mkdir -p /var/run/sshd
+service ssh start
+'@
+
+          $setupScript = ($setupTemplate.Replace('__KALI_USER__', $kaliUser).Replace('__KALI_PASS__', $pass)) -replace "`r`n", "`n"
           $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($setupScript))
           wsl -d kali-linux -u root -- bash -lc "echo '$b64' | base64 -d | bash"
           if ($LASTEXITCODE -ne 0) {

@@ -1,4 +1,4 @@
-name: SSH over Tailscale - GitHub Hosted
+name: Kali WSL SSH over Tailscale
 on:
   workflow_dispatch:
     inputs:
@@ -13,7 +13,7 @@ concurrency:
   group: ssh-tailscale-session
   cancel-in-progress: false
 jobs:
-  ssh-session:
+  kali-ssh-session:
     runs-on: windows-latest
     timeout-minutes: 360
     defaults:
@@ -33,12 +33,44 @@ jobs:
             throw 'Add TAILSCALE_AUTH_KEY to repository secrets.'
           }
 
-      - name: Start OpenSSH Server
+      - name: Install WSL and Kali Linux (best-effort on hosted runner)
+        run: |
+          $wslOk = $false
+          try {
+            wsl --install -d kali-linux --no-launch
+            if ($LASTEXITCODE -eq 0) {
+              wsl --set-default kali-linux
+              wsl -d kali-linux -e sh -c "export DEBIAN_FRONTEND=noninteractive && apt-get update -qq && apt-get install -y -qq zsh kali-zsh-config > /dev/null 2>&1 || true"
+              $wslOk = $true
+            }
+          } catch {
+            Write-Host "WSL install returned an error: $($_.Exception.Message)"
+          }
+          "KALI_WSL_READY=$wslOk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Configure OpenSSH Server with Kali Linux shell
         run: |
           $cap = Get-WindowsCapability -Online | Where-Object Name -like 'OpenSSH.Server*'
           if ($cap.State -ne 'Installed') {
             Add-WindowsCapability -Online -Name $cap.Name | Out-Null
           }
+
+          $shellLauncher = 'C:\ProgramData\ssh\kali-shell.cmd'
+          $launcherContent = @'
+@echo off
+set TERM=xterm-256color
+set COLORTERM=truecolor
+wsl.exe -d kali-linux -e /bin/zsh -l
+if errorlevel 1 (
+  powershell.exe -NoLogo -Command "$host.UI.RawUI.ForegroundColor='Green'; Write-Host '[Kali WSL unavailable on this VM - using colored shell fallback]' -ForegroundColor Yellow; function prompt { write-host -nonewline -f Green 'kali@github'; write-host -nonewline -f White ':'; write-host -nonewline -f Cyan ($PWD.Path); write-host -nonewline -f Green '$ '; return ' ' }"
+)
+'@
+          Set-Content -Path $shellLauncher -Value $launcherContent -Encoding ascii
+
+          New-Item -Path 'HKLM:\SOFTWARE\OpenSSH' -Force | Out-Null
+          New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name 'DefaultShell' -Value $shellLauncher -PropertyType String -Force | Out-Null
+          New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name 'DefaultShellCommandOption' -Value '/c' -PropertyType String -Force | Out-Null
+
           Set-Service -Name sshd -StartupType Automatic
           Start-Service sshd
           if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue)) {
@@ -67,7 +99,6 @@ jobs:
 
       - name: Configure SSH login credentials in code
         run: |
-          # Generates a random password in code (or replace with a fixed string like 'Pasuwadi@2026!')
           $chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789@#%!'
           $pass = -join (1..16 | ForEach-Object { $chars[(Get-Random -Maximum $chars.Length)] })
           $user = $env:USERNAME
@@ -92,8 +123,9 @@ jobs:
           MINUTES: ${{ inputs.session_minutes }}
         run: |
           Write-Host '=========================================='
-          Write-Host "Command : ssh $env:USERNAME@$env:TAILSCALE_IP"
+          Write-Host "Command : ssh -t $env:USERNAME@$env:TAILSCALE_IP"
           Write-Host "Password: $env:SSH_SESSION_PASS"
+          Write-Host "Kali WSL: $env:KALI_WSL_READY"
           Write-Host '=========================================='
           $end = (Get-Date).AddMinutes([int]$env:MINUTES)
           while ((Get-Date) -lt $end) {
